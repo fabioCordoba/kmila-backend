@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework import status
 
 from apps.core.permissions.permissions import IsAdminOrReadOnly, IsSuperOrReadOnly
+from apps.loan.constants.loan_constants import StatusChoices
 from apps.loan.models.loan import Loan
 from apps.loan.serializers.loan_serializers import LoanClientSerializer
 
@@ -23,7 +24,7 @@ class LoanViewSet(
     """
 
     permission_classes = [IsAuthenticated, IsSuperOrReadOnly, IsAdminOrReadOnly]
-    queryset = Loan.objects.filter(is_active=True)
+    queryset = Loan.objects.filter(is_active=True).exclude(status=StatusChoices.PAID)
     serializer_class = LoanClientSerializer
 
     def destroy(self, request, *args, **kwargs):
