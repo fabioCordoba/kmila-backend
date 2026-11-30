@@ -29,6 +29,9 @@ services:
       - 8020:8000
     depends_on:
       - postgres-db
+    # SECRET_KEY and other secrets come from .env (see ../.env.example).
+    env_file:
+      - .env
     environment:
       DATABASE_HOST: postgres-db
       DATABASE_NAME: kmila-backend-db

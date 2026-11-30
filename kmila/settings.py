@@ -11,7 +11,8 @@ https://docs.djangoproject.com/en/5.1/ref/settings/
 """
 
 import os
-from decouple import config
+from decouple import Csv, config
+from django.core.exceptions import ImproperlyConfigured
 from pathlib import Path
 from celery.schedules import crontab
 from datetime import timedelta
@@ -20,42 +21,60 @@ from datetime import timedelta
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/5.1/howto/deployment/checklist/
-
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = "django-insecure-36i&@a@=rm*4k*j1#$e9!xv=_wm9l77x*cjuo0gs$##1!6y8zp"
+# Deployment checklist: https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
+# All sensitive values come from the environment (.env or container env vars).
+# See .env.example for the full list.
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = config("DEBUG", default=False, cast=bool)
 
-ALLOWED_HOSTS = [
-    "127.0.0.1",
-    "localhost",
-    "fabiocordoba.me",
-    "www.fabiocordoba.me",
-    "test.fabiocordoba.me",
-    "kmila.fabiocordoba.me",
-    "camilacorrea.me",
-    "www.camilacorrea.me",
-    "backend.camilacorrea.me",
-    "kmila.camilacorrea.me",
-]
+# SECURITY WARNING: keep the secret key used in production secret!
+SECRET_KEY = config("SECRET_KEY", default="")
+if not SECRET_KEY:
+    if DEBUG:
+        # Throwaway key for local development only.
+        SECRET_KEY = "django-insecure-local-dev-only-do-not-use-in-production"
+    else:
+        raise ImproperlyConfigured(
+            "SECRET_KEY environment variable is required when DEBUG is False."
+        )
 
-CORS_ALLOWED_ORIGINS = [
-    "https://fabiocordoba.me",
-    "https://test.fabiocordoba.me",
-    "https://kmila.fabiocordoba.me",
-    "https://backend.camilacorrea.me",
-    "https://kmila.camilacorrea.me",
-]
+ALLOWED_HOSTS = config(
+    "ALLOWED_HOSTS",
+    default=(
+        "127.0.0.1,localhost,"
+        "fabiocordoba.me,www.fabiocordoba.me,test.fabiocordoba.me,kmila.fabiocordoba.me,"
+        "camilacorrea.me,www.camilacorrea.me,backend.camilacorrea.me,kmila.camilacorrea.me"
+    ),
+    cast=Csv(),
+)
 
-CSRF_TRUSTED_ORIGINS = [
-    "https://test.fabiocordoba.me",
-    "https://kmila.fabiocordoba.me",
-    "https://backend.camilacorrea.me",
-    "https://kmila.camilacorrea.me",
-]
+CORS_ALLOWED_ORIGINS = config(
+    "CORS_ALLOWED_ORIGINS",
+    default=(
+        "https://fabiocordoba.me,https://test.fabiocordoba.me,https://kmila.fabiocordoba.me,"
+        "https://backend.camilacorrea.me,https://kmila.camilacorrea.me"
+    ),
+    cast=Csv(),
+)
+
+CSRF_TRUSTED_ORIGINS = config(
+    "CSRF_TRUSTED_ORIGINS",
+    default=(
+        "https://test.fabiocordoba.me,https://kmila.fabiocordoba.me,"
+        "https://backend.camilacorrea.me,https://kmila.camilacorrea.me"
+    ),
+    cast=Csv(),
+)
+
+if not DEBUG:
+    # The app runs behind a TLS-terminating reverse proxy.
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = config("SECURE_SSL_REDIRECT", default=False, cast=bool)
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    X_FRAME_OPTIONS = "DENY"
 
 CORS_ALLOW_CREDENTIALS = True
 
@@ -93,6 +112,8 @@ INSTALLED_APPS = DJANGO_APPS + THIRD_APPS + PROJECT_APPS
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    # Serves /static/ (admin, Swagger) now that DEBUG is off in production.
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -130,7 +151,10 @@ DATABASES = {
         "ENGINE": "django.db.backends.postgresql",
         "NAME": config("DATABASE_NAME", default=""),
         "USER": config("DATABASE_USER", default=""),
-        "PASSWORD": config("DATABASE_PASSWD", default=""),
+        # DATABASE_PASSWD kept as a fallback for older deployments.
+        "PASSWORD": config(
+            "DATABASE_PASSWORD", default=config("DATABASE_PASSWD", default="")
+        ),
         "HOST": config("DATABASE_HOST", default=""),
         "PORT": config("DATABASE_PORT", default=""),
     }
@@ -170,14 +194,15 @@ USE_TZ = True
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework_simplejwt.authentication.JWTAuthentication",
-    )
+    ),
+    "EXCEPTION_HANDLER": "apps.core.exceptions.custom_exception_handler",
 }
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.1/howto/static-files/
 
 STATIC_URL = "static/"
-STATIC_ROOT = "./static/"
+STATIC_ROOT = BASE_DIR / "static"
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.1/ref/settings/#default-auto-field
@@ -223,8 +248,9 @@ CELERY_BEAT_SCHEDULE = {
 
 CELERY_BROKER_URL = config("CELERY_BROKER_URL", default="")
 CELERY_RESULT_BACKEND = config("CELERY_RESULT_BACKEND", default="")
-USE_CELERY = config("USE_CELERY", False)
+USE_CELERY = config("USE_CELERY", default=False, cast=bool)
 
 # Mailgun settings
 
 SENDGRID_API_KEY = config("SENDGRID_API_KEY", "")
+SENDGRID_FROM_EMAIL = config("SENDGRID_FROM_EMAIL", default=EMAIL_HOST_USER)

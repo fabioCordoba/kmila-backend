@@ -14,11 +14,10 @@ services:
     restart: always
     ports:
       - 8020:8000
-    environment:
-      DATABASE_HOST: 164.92.113.169
-      DATABASE_NAME: kmila_backend_db
-      DATABASE_USER: fcordoba
-      DATABASE_PASSWORD: bxkqkhp7hp66mwt
+    # Secrets (SECRET_KEY, DATABASE_*, ...) live in a .env file next to this
+    # compose file on the server. Never commit it. See ../.env.example.
+    env_file:
+      - .env
     volumes:
       - mediakm:/code/media
     networks:

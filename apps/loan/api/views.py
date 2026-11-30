@@ -29,8 +29,7 @@ class LoanViewSet(
 
     def destroy(self, request, *args, **kwargs):
         loan = self.get_object()
-        loan.is_active = False
-        loan.save(update_fields=["is_active"])
+        loan.deactivate()
         return Response(
             {"detail": f"El Prestamo {loan.code} ha sido desactivado."},
             status=status.HTTP_200_OK,
@@ -53,6 +52,7 @@ class LoanSearchView(generics.ListAPIView):
             "term_months",
             "start_date",
             "status",
+            "observation",
             "created_at",
             "day",
             "month",

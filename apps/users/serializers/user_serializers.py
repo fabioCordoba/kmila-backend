@@ -17,9 +17,12 @@ class UserRegisterSerializer(serializers.ModelSerializer):
             "rol",
         ]
         extra_kwargs = {"password": {"write_only": True}}
+        # Public registration must never let the client choose its role.
+        read_only_fields = ["rol"]
 
     def create(self, validated_data):
         password = validated_data.pop("password", None)
+        validated_data["rol"] = "guest"
         instance = self.Meta.model(**validated_data)
         if password is not None:
             instance.set_password(password)

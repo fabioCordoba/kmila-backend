@@ -75,10 +75,10 @@ class UserView(APIView):
 
 
 class SendEmailTest(APIView):
+    permission_classes = [IsAuthenticated, IsSuperOrReadOnly, IsAdminOrReadOnly]
 
     def get(self, request):
-        user = User.objects.get(id=request.user.id)
-        print(user.email)
+        user = request.user
         # Enviar correo al cliente
         subject = "Actualización de tu préstamo TEST"
         message = (

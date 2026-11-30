@@ -28,8 +28,7 @@ class PaymentViewSet(
 
     def destroy(self, request, *args, **kwargs):
         payment = self.get_object()
-        payment.is_active = False
-        payment.save(update_fields=["is_active"])
+        payment.deactivate()
         return Response(
             {"detail": f"El Pago {payment.code} ha sido desactivado."},
             status=status.HTTP_200_OK,

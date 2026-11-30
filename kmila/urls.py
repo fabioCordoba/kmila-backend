@@ -20,6 +20,8 @@ from django.urls import include, path
 from drf_yasg.views import get_schema_view
 from django.conf.urls.static import static
 from drf_yasg import openapi
+from rest_framework import authentication, permissions
+from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from kmila import settings
 
@@ -32,8 +34,14 @@ schema_view = get_schema_view(
         contact=openapi.Contact(email="contact@snippets.local"),
         license=openapi.License(name="BSD License"),
     ),
-    public=True,
-    #    permission_classes=(permissions.AllowAny,),
+    # API docs are only visible to staff. Log in at /admin/ first: the session
+    # cookie authenticates the Swagger/Redoc pages.
+    public=False,
+    permission_classes=(permissions.IsAdminUser,),
+    authentication_classes=(
+        authentication.SessionAuthentication,
+        JWTAuthentication,
+    ),
 )
 
 urlpatterns = [

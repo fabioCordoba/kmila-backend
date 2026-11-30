@@ -13,3 +13,14 @@ class ConceptChoices(models.TextChoices):
     INTEREST_PAYMENT = "interest_payment", "Interest payment"
     EXPENSE = "expense", "Expense"
     OTHER = "other", "Other"
+
+
+# Concepts written automatically by Loan/Payment. They can't be created, edited
+# or deleted through the wallet API, only through the loan/payment that owns
+# them. A reversal is recorded with the same concept and the opposite type
+# (e.g. an OUTPUT with concept CAPITAL_PAYMENT undoes a capital payment).
+SYSTEM_CONCEPTS = (
+    ConceptChoices.LOAN,
+    ConceptChoices.CAPITAL_PAYMENT,
+    ConceptChoices.INTEREST_PAYMENT,
+)

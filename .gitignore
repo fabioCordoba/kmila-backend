@@ -4,8 +4,6 @@
 secrets/
 scratch/
 <client-name__project-name_backend>/__pycache__
-**/migrations/*
-!**/migrations/__init__.py
 __pycache__/
 
 */*/*/__pycache__/
@@ -216,8 +214,6 @@ fabric.properties
 .idea/**/markdown-navigator/
 
 development.py
-**/migrations/*
-!**/migrations/__init__.py
 
 # Jupyter notebooks
 .ipynb_checkpoints
@@ -241,3 +237,7 @@ yarn-error.log
 .prettierrc.js
 .prettierrc.yml
 .prettierrc.yaml
+# Local env files (secrets)
+.env
+**/.env
+!.env.example

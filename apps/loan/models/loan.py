@@ -1,22 +1,24 @@
-from django.db import models, transaction
-import random
-import string
+import calendar
+from datetime import date
+from decimal import Decimal
 
-from django.forms import ValidationError
+from dateutil.relativedelta import relativedelta
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
+from django.utils import timezone
 
 from apps.core.models.base_model import BaseModel
+from apps.core.utils.codes import generate_unique_code
 from apps.loan.constants.loan_constants import StatusChoices
 from apps.users.models.user import User
 from apps.wallet.constants.wallet_constants import ConceptChoices, TypeChoices
 from apps.wallet.models.wallet import Wallet
-from django.utils import timezone
-from dateutil.relativedelta import relativedelta
+
+ZERO = Decimal("0")
 
 
-def generate_code(name):
-    initials = "".join([word[0] for word in name.split()])[:3].upper()
-    numbers = "".join(random.choices(string.digits, k=5))
-    return f"{initials}-{numbers}"
+def _client_name(client):
+    return f"{client.first_name} {client.last_name}".strip()
 
 
 class Loan(BaseModel):
@@ -42,37 +44,153 @@ class Loan(BaseModel):
     status = models.CharField(
         max_length=10, choices=StatusChoices, default=StatusChoices.ACTIVO
     )
+    # Date of the last monthly interest charge; makes accrual idempotent.
+    last_interest_accrual = models.DateField(blank=True, null=True, editable=False)
+    observation = models.TextField(blank=True, null=True)
 
     class Meta:
         ordering = ["-created_at"]
 
+    # ------------------------------------------------------------------ #
+    # Validation / creation
+    # ------------------------------------------------------------------ #
     def clean(self):
-        if not self.code:
+        errors = {}
+        if self.amount is not None and self.amount <= 0:
+            errors["amount"] = "El monto debe ser mayor que cero."
+        if self.interest_rate is not None and self.interest_rate < 0:
+            errors["interest_rate"] = "La tasa de interés no puede ser negativa."
+        if self.term_months is not None and self.term_months <= 0:
+            errors["term_months"] = "El plazo debe ser de al menos un mes."
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            return super().save(*args, **kwargs)
+
+        self.clean()
+        with transaction.atomic():
+            # Lock the cash box so two concurrent loans can't both pass the
+            # balance check and overdraw it.
+            Wallet.lock()
             available = Wallet.get_available_balance()
-            if not available or available < self.amount:
+            if available < self.amount:
                 raise ValidationError(
                     "No hay suficiente dinero en la caja para conceder este préstamo."
                 )
-            else:
-                new_code = generate_code("loan")
-                while Loan.objects.filter(code=new_code).exists():
-                    new_code = generate_code("payment")
-                self.code = new_code
-                self.capital_balance = self.amount
-                self.interest_balance = 0
 
-    def save(self, *args, **kwargs):
-        self.clean()
-        # 👇 Crear movimiento en caja SOLO al crear
-        if self._state.adding:
+            if not self.code:
+                self.code = generate_unique_code(Loan, "loan")
+            self.capital_balance = self.amount
+            self.interest_balance = ZERO
+            super().save(*args, **kwargs)
+
             Wallet.objects.create(
                 type=TypeChoices.OUTPUT,
                 concept=ConceptChoices.LOAN,
                 amount=self.amount,
-                observation=f"Préstamo otorgado al cliente {self.client.first_name} {self.client.last_name}, código {self.code}",
+                observation=(
+                    f"Préstamo otorgado al cliente {_client_name(self.client)}, "
+                    f"código {self.code}"
+                ),
             )
-        super().save(*args, **kwargs)
 
+    # ------------------------------------------------------------------ #
+    # Payments
+    # ------------------------------------------------------------------ #
+    def apply_payment(self, payment):
+        """
+        Applies a payment. ``self`` must be a row locked with
+        select_for_update() inside the caller's transaction.
+        """
+        if payment.capital_amount > self.capital_balance:
+            raise ValidationError(
+                {"capital_amount": "El pago de capital supera la deuda pendiente de capital."}
+            )
+        if payment.interest_amount > self.interest_balance:
+            raise ValidationError(
+                {"interest_amount": "El pago de intereses supera la deuda pendiente de intereses."}
+            )
+
+        self.capital_balance -= payment.capital_amount
+        self.interest_balance -= payment.interest_amount
+
+        if self.capital_balance == 0 and self.interest_balance == 0:
+            self.status = StatusChoices.PAID
+
+        self.save(update_fields=["capital_balance", "interest_balance", "status", "updated_at"])
+
+    def revert_payment(self, payment):
+        """Undoes ``apply_payment`` (``self`` must be locked by the caller)."""
+        self.capital_balance += payment.capital_amount
+        self.interest_balance += payment.interest_amount
+        if self.status == StatusChoices.PAID and (
+            self.capital_balance > 0 or self.interest_balance > 0
+        ):
+            self.status = StatusChoices.ACTIVO
+        self.save(update_fields=["capital_balance", "interest_balance", "status", "updated_at"])
+
+    # ------------------------------------------------------------------ #
+    # Deactivation
+    # ------------------------------------------------------------------ #
+    @transaction.atomic
+    def deactivate(self):
+        """
+        Soft-deletes the loan and gives the lent money back to the cash box.
+        Only allowed while it has no active payments (delete those first, so
+        their own cash movements are reverted too).
+        """
+        loan = Loan.objects.select_for_update().get(pk=self.pk)
+        if not loan.is_active:
+            return
+        if loan.user_payments.filter(is_active=True).exists():
+            raise ValidationError(
+                "No se puede eliminar un préstamo con pagos registrados. "
+                "Elimine primero sus pagos."
+            )
+
+        loan.is_active = False
+        loan.save(update_fields=["is_active", "updated_at"])
+        Wallet.objects.create(
+            type=TypeChoices.INPUT,
+            concept=ConceptChoices.LOAN,
+            amount=loan.amount,
+            observation=(
+                f"Reversión del préstamo {loan.code} eliminado "
+                f"- Cliente: {_client_name(loan.client)}"
+            ),
+        )
+        self.is_active = False
+
+    # ------------------------------------------------------------------ #
+    # Monthly interest
+    # ------------------------------------------------------------------ #
+    def interest_due_date(self, today: date) -> date:
+        """
+        Day of ``today``'s month on which interest is charged: the start
+        day, or the last day of the month for loans started on the 29th-31st.
+        """
+        last_day = calendar.monthrange(today.year, today.month)[1]
+        return today.replace(day=min(self.start_date.day, last_day))
+
+    def is_interest_due(self, today: date) -> bool:
+        due = self.interest_due_date(today)
+        if due <= self.start_date or today < due:
+            return False
+        if self.last_interest_accrual is None:
+            # Loans charged before this field existed: keep the old behaviour
+            # (only on the exact day) so this month isn't charged twice.
+            return today == due
+        return self.last_interest_accrual < due
+
+    @property
+    def monthly_interest(self):
+        return (self.capital_balance * self.interest_rate) / 100
+
+    # ------------------------------------------------------------------ #
+    # Calculated fields
+    # ------------------------------------------------------------------ #
     def total_debt(self):
         """
         Returns a dictionary with the total debt broken down into principal and interest.
@@ -82,32 +200,6 @@ class Loan(BaseModel):
             "interest_balance": self.interest_balance,
             "total": self.capital_balance + self.interest_balance,
         }
-
-    @transaction.atomic
-    def apply_payment(self, payment):
-        """
-        Aplica un pago (Payment) al préstamo.
-        - Descuenta capital e intereses.
-        - Valida que no se pague más de lo debido.
-        - Si ambos saldos quedan en 0, marca el préstamo como pagado.
-        """
-        if payment.capital_amount > self.capital_balance:
-            raise ValueError("El pago de capital supera la deuda pendiente de capital.")
-
-        if payment.interest_amount > self.interest_balance:
-            raise ValueError(
-                "El pago de intereses supera la deuda pendiente de intereses."
-            )
-
-        # Restar los saldos
-        self.capital_balance -= payment.capital_amount
-        self.interest_balance -= payment.interest_amount
-
-        # Si ya no debe nada, cambiar estado
-        if self.capital_balance == 0 and self.interest_balance == 0:
-            self.status = "paid"
-
-        self.save(update_fields=["capital_balance", "interest_balance", "status"])
 
     @property
     def total_interest_amount(self):
@@ -126,28 +218,31 @@ class Loan(BaseModel):
 
     @property
     def days_elapsed(self):
-        """Número de días transcurridos desde la fecha de inicio del préstamo."""
+        """
+        Days since the start date, minus 30 for every month that has a paid
+        payment. Never negative.
+        """
         if not self.start_date:
             return 0
-        now = timezone.now().date()
+        today = timezone.now().date()
+        if today < self.start_date:
+            return 0
 
-        accu = (now - self.start_date).days
+        paid_months = {
+            (d.year, d.month)
+            for d in self.user_payments.filter(is_active=True, status="paid").values_list(
+                "payment_date", flat=True
+            )
+        }
 
-        start = self.start_date.replace(day=1)
-        now2 = timezone.now().date().replace(day=1)
-
-        current = start
-        while current <= now2:
-            month_str = current.strftime("%Y-%m")
-            has_payment = self.user_payments.filter(
-                payment_date__year=current.year,
-                payment_date__month=current.month,
-                status="paid",
-            ).exists()
-            if has_payment:
-                accu = accu - 30
+        accu = (today - self.start_date).days
+        current = self.start_date.replace(day=1)
+        end = today.replace(day=1)
+        while current <= end:
+            if (current.year, current.month) in paid_months:
+                accu -= 30
             current += relativedelta(months=1)
-        return accu
+        return max(accu, 0)
 
     @property
     def daily_interest_rate(self):
@@ -159,14 +254,13 @@ class Loan(BaseModel):
         """Intereses acumulados hasta hoy (basado en días transcurridos)."""
         if not self.start_date:
             return 0
-        days = self.days_elapsed
-        return self.amount * self.daily_interest_rate * days
+        return self.amount * self.daily_interest_rate * self.days_elapsed
 
     @property
     def paid_payment_dates(self):
         """Devuelve las fechas de los pagos cuando el préstamo ya está en estado 'paid'."""
         return list(
-            self.user_payments.filter(status="paid")
+            self.user_payments.filter(is_active=True, status="paid")
             .order_by("payment_date")
             .values_list("payment_date", flat=True)
         )
