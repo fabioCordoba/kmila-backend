@@ -1,10 +1,15 @@
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from drf_yasg.utils import swagger_auto_schema
 from drf_yasg import openapi
 from rest_framework.views import APIView
 from rest_framework import viewsets, mixins
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
+from django.conf import settings
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework import generics
@@ -21,7 +26,37 @@ from apps.users.serializers.user_serializers import (
 )
 
 
+def _set_refresh_cookie(response, refresh):
+    cookie = settings.REFRESH_COOKIE
+    response.set_cookie(
+        cookie["key"],
+        str(refresh),
+        max_age=int(settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"].total_seconds()),
+        path=cookie["path"],
+        httponly=cookie["httponly"],
+        secure=cookie["secure"],
+        samesite=cookie["samesite"],
+    )
+
+
+def _delete_refresh_cookie(response):
+    cookie = settings.REFRESH_COOKIE
+    response.delete_cookie(cookie["key"], path=cookie["path"], samesite=cookie["samesite"])
+
+
+def _refresh_from_request(request):
+    # Cookie first; the JSON body is accepted for older clients.
+    return request.COOKIES.get(settings.REFRESH_COOKIE["key"]) or request.data.get(
+        "refresh"
+    )
+
+
 class RegisterView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "register"
+
     @swagger_auto_schema(
         operation_summary="Register user information",
         operation_description="It takes a set of data that defines a user and creates a record in the system database, users whose role is student or teacher can register.",
@@ -34,6 +69,11 @@ class RegisterView(APIView):
         },
     )
     def post(self, request):
+        if not settings.ALLOW_PUBLIC_REGISTRATION:
+            return Response(
+                {"detail": "El registro público está deshabilitado."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         serializer = UserRegisterSerializer(data=request.data)
 
         if serializer.is_valid(raise_exception=True):
@@ -131,35 +171,81 @@ class UserViewSet(
 
 
 class CustomTokenObtainPairView(TokenObtainPairView):
+    """Login. Returns {user, access}; the refresh token goes in an httpOnly cookie."""
+
     serializer_class = CustomTokenObtainPairSerializer
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
+
+    def post(self, request, *args, **kwargs):
+        response = super().post(request, *args, **kwargs)
+        if response.status_code == status.HTTP_200_OK:
+            refresh = response.data.pop("refresh", None)
+            if refresh:
+                _set_refresh_cookie(response, refresh)
+        return response
+
+
+class CookieTokenRefreshView(APIView):
+    """Rotates the refresh cookie and returns a new access token."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "refresh"
+
+    def post(self, request):
+        refresh = _refresh_from_request(request)
+        serializer = TokenRefreshSerializer(data={"refresh": refresh})
+        try:
+            if not refresh:
+                raise InvalidToken("No hay una sesión activa.")
+            serializer.is_valid(raise_exception=True)
+        except (TokenError, InvalidToken, ValidationError) as exc:
+            response = Response(
+                {"detail": "La sesión expiró o no es válida."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+            _delete_refresh_cookie(response)
+            return response
+
+        data = dict(serializer.validated_data)
+        rotated = data.pop("refresh", None)
+        response = Response(data, status=status.HTTP_200_OK)
+        if rotated:
+            _set_refresh_cookie(response, rotated)
+        return response
 
 
 class LogoutView(APIView):
+    """Blacklists the refresh token and clears the cookie. Always succeeds, so an
+    expired access token can never keep the browser logged in."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
     def post(self, request):
-        try:
-            refresh_token = request.data["refresh"]
-            token = RefreshToken(refresh_token)
-            token.blacklist()  # <-- invalida el token
-            return Response(status=status.HTTP_205_RESET_CONTENT)
-        except Exception:
-            return Response(status=status.HTTP_400_BAD_REQUEST)
+        refresh = _refresh_from_request(request)
+        if refresh:
+            try:
+                RefreshToken(refresh).blacklist()
+            except TokenError:
+                pass  # already expired or blacklisted
+        response = Response(status=status.HTTP_205_RESET_CONTENT)
+        _delete_refresh_cookie(response)
+        return response
 
 
 class CheckTokenView(APIView):
+    """Returns the authenticated user. It never issues tokens: new access
+    tokens only come from the refresh endpoint, so logout really ends the
+    session."""
+
     permission_classes = [IsAuthenticated, IsSuperOrReadOnly, IsAdminOrReadOnly]
 
     def get(self, request):
-        user = request.user
-
-        # Si quieres devolver tokens nuevos (como en Laravel)
-        refresh = RefreshToken.for_user(user)
-
-        data = {
-            "user": UserSerializer(user).data,
-            "access": str(refresh.access_token),
-            # "refresh": str(refresh),
-        }
-        return Response(data, status=200)
+        return Response({"user": UserSerializer(request.user).data}, status=200)
 
 
 class UserSearchView(generics.ListAPIView):

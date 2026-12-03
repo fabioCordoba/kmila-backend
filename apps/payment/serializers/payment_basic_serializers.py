@@ -1,8 +1,11 @@
 from rest_framework import serializers
+
+from apps.core.media import SignedImageField
 from apps.payment.models.payment import Payment
 
 
 class PaymentBasicSerializer(serializers.ModelSerializer):
+    support = SignedImageField(required=False, allow_null=True)
     date_range = serializers.SerializerMethodField()
 
     class Meta:

@@ -1,6 +1,8 @@
 from psycopg2.extras import DateRange
 from rest_framework import serializers
 
+from apps.core.media import SignedImageField
+
 from apps.loan.models.loan import Loan
 from apps.loan.serializers.loan_serializers import LoanSerializer
 from apps.payment.models.payment import Payment
@@ -32,6 +34,7 @@ class PaymentSerializer(serializers.ModelSerializer):
     admin_id = serializers.UUIDField(write_only=True, required=False)
     loan_id = serializers.UUIDField(write_only=True)
 
+    support = SignedImageField(required=False, allow_null=True)
     date_range = serializers.SerializerMethodField()
     date_range_input_start = OptionalDateField(
         write_only=True, required=False, allow_null=True

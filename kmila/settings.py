@@ -75,6 +75,8 @@ if not DEBUG:
     CSRF_COOKIE_SECURE = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
     X_FRAME_OPTIONS = "DENY"
+    # Only sent over HTTPS. Set to 31536000 once HTTPS works for every host.
+    SECURE_HSTS_SECONDS = config("SECURE_HSTS_SECONDS", default=0, cast=int)
 
 CORS_ALLOW_CREDENTIALS = True
 
@@ -195,8 +197,69 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework_simplejwt.authentication.JWTAuthentication",
     ),
+    # Closed by default: every endpoint requires an authenticated administrator
+    # unless the view explicitly sets AllowAny (login, refresh, logout...).
+    "DEFAULT_PERMISSION_CLASSES": (
+        "rest_framework.permissions.IsAuthenticated",
+        "apps.core.permissions.permissions.IsSuperOrReadOnly",
+        "apps.core.permissions.permissions.IsAdminOrReadOnly",
+    ),
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": config("THROTTLE_ANON", default="60/min"),
+        "user": config("THROTTLE_USER", default="600/min"),
+        "login": config("THROTTLE_LOGIN", default="5/min"),
+        "refresh": config("THROTTLE_REFRESH", default="30/min"),
+        "register": config("THROTTLE_REGISTER", default="5/hour"),
+    },
+    # Client IP = last X-Forwarded-For entry, which our nginx proxy sets to the
+    # real client address. Without it every client would share one throttle.
+    "NUM_PROXIES": config("NUM_PROXIES", default=1, cast=int),
+    "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.OptionalPageNumberPagination",
     "EXCEPTION_HANDLER": "apps.core.exceptions.custom_exception_handler",
 }
+
+# Throttling counters must be shared by all gunicorn workers: use Redis when
+# available (Docker sets CACHE_URL), otherwise a per-process memory cache.
+CACHE_URL = config("CACHE_URL", default="")
+CACHES = {
+    "default": (
+        {"BACKEND": "django.core.cache.backends.redis.RedisCache", "LOCATION": CACHE_URL}
+        if CACHE_URL
+        else {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+    )
+}
+
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(
+        minutes=config("JWT_ACCESS_MINUTES", default=15, cast=int)
+    ),
+    "REFRESH_TOKEN_LIFETIME": timedelta(
+        days=config("JWT_REFRESH_DAYS", default=1, cast=int)
+    ),
+    # Each refresh returns a new refresh token and blacklists the old one.
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
+    "UPDATE_LAST_LOGIN": True,
+}
+
+# The refresh token lives only in an httpOnly cookie, never in JS storage.
+REFRESH_COOKIE = {
+    "key": "kmila_refresh",
+    "path": "/api/auth/",
+    "httponly": True,
+    "secure": config("REFRESH_COOKIE_SECURE", default=not DEBUG, cast=bool),
+    "samesite": config("REFRESH_COOKIE_SAMESITE", default="Strict"),
+}
+
+# Self-service sign-up. Clients are created by administrators, so it is off.
+ALLOW_PUBLIC_REGISTRATION = config("ALLOW_PUBLIC_REGISTRATION", default=False, cast=bool)
+
+# Lifetime (seconds) of the signed URLs returned for receipts and pictures.
+MEDIA_URL_MAX_AGE = config("MEDIA_URL_MAX_AGE", default=3600, cast=int)
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.1/howto/static-files/

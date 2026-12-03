@@ -11,6 +11,7 @@ from apps.payment.constants.payment_constants import StatusChoices
 from apps.users.models.user import User
 from apps.wallet.constants.wallet_constants import ConceptChoices, TypeChoices
 from apps.wallet.models.wallet import Wallet
+from apps.core.uploads import RandomUploadTo
 
 
 class Payment(BaseModel):
@@ -34,7 +35,7 @@ class Payment(BaseModel):
     interest_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     observation = models.TextField(blank=True, null=True)
     support = models.ImageField(
-        upload_to="support/",
+        upload_to=RandomUploadTo("support"),
         null=True,
         blank=True,
     )

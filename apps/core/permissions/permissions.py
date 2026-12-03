@@ -1,5 +1,10 @@
 from rest_framework.permissions import BasePermission
 
+# NOTE: despite the historical "OrReadOnly" names, both classes deny every
+# method (reads included) to anyone who is not an authenticated administrator.
+# They are the API-wide default (REST_FRAMEWORK["DEFAULT_PERMISSION_CLASSES"]);
+# public endpoints must opt out explicitly with AllowAny.
+
 
 class IsSuperOrReadOnly(BasePermission):
     """Allows access only to authenticated staff users."""

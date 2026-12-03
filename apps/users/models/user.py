@@ -2,6 +2,7 @@ from django.db import models
 from django.contrib.auth.models import AbstractUser
 
 from apps.core.models.base_model import BaseModel
+from apps.core.uploads import RandomUploadTo
 
 
 class User(BaseModel, AbstractUser):
@@ -13,7 +14,7 @@ class User(BaseModel, AbstractUser):
     email = models.EmailField(unique=True)
     rol = models.CharField(max_length=13, choices=ROLES)
     image = models.ImageField(
-        upload_to="user/",
+        upload_to=RandomUploadTo("user"),
         null=True,
         blank=True,
     )

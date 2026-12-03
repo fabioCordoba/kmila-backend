@@ -23,6 +23,7 @@ from drf_yasg import openapi
 from rest_framework import authentication, permissions
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
+from apps.core.media import protected_media
 from kmila import settings
 
 schema_view = get_schema_view(
@@ -52,6 +53,8 @@ urlpatterns = [
         name="schema-swagger-ui",
     ),
     path("redocs/", schema_view.with_ui("redoc", cache_timeout=0), name="schema-redoc"),
+    # Signed, expiring URLs for receipts and profile pictures (no public /media/).
+    path("api/media/<str:token>/", protected_media, name="protected-media"),
     path("api/", include("apps.users.api.router")),
     path("api/", include("apps.wallet.api.router")),
     path("api/", include("apps.loan.api.router")),

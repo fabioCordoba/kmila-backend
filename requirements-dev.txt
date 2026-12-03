@@ -1,0 +1,8 @@
+# Development tools (not installed in the Docker image).
+-r requirements.txt
+pylint==4.0.9
+pylint-django==2.6.1
+isort==6.0.1
+django-stubs==5.2.2
+django-stubs-ext==5.2.2
+types-PyYAML==6.0.12.20250809

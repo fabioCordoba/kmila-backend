@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 
+from django.core.cache import cache
 from rest_framework.test import APIClient
 
 from apps.users.models.user import User
@@ -13,6 +14,7 @@ from apps.wallet.models.wallet import Wallet
 class FinanceFixturesMixin:
     def setUp(self):
         super().setUp()
+        cache.clear()  # throttling counters
         self.admin = User.objects.create_user(
             username="admin",
             email="admin@example.com",
