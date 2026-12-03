@@ -53,6 +53,13 @@ class SessionTests(AuthTestCase):
         replay.cookies[COOKIE] = old
         self.assertEqual(replay.post("/api/auth/token/refresh").status_code, 401)
 
+    def test_refresh_for_deleted_user_is_401_not_500(self):
+        self.login()
+        self.admin.delete()
+        res = self.api.post("/api/auth/token/refresh")
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.cookies[COOKIE].value, "")
+
     def test_logout_ends_the_session(self):
         access = self.login().data["access"]
         res = self.api.post("/api/auth/logout/")

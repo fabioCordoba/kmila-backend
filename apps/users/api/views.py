@@ -202,7 +202,8 @@ class CookieTokenRefreshView(APIView):
             if not refresh:
                 raise InvalidToken("No hay una sesión activa.")
             serializer.is_valid(raise_exception=True)
-        except (TokenError, InvalidToken, ValidationError) as exc:
+        except (TokenError, InvalidToken, ValidationError, User.DoesNotExist):
+            # User.DoesNotExist: the account was deleted while its session was open.
             response = Response(
                 {"detail": "La sesión expiró o no es válida."},
                 status=status.HTTP_401_UNAUTHORIZED,
